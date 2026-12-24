@@ -9,9 +9,19 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 FAILED=0
+FAILED_FLAG="$T/.a-check-failed"
 check() {                        # $1 description, rest: command that must succeed
   local what="$1"; shift
-  if "$@"; then echo "  ok   $what"; else echo "  FAIL $what"; FAILED=1; fi
+  if "$@"; then echo "  ok   $what"; return 0; fi
+  echo "  FAIL $what"
+  FAILED=1
+  # Also on disk, because some cases below run inside ( ... ) to keep their
+  # function stubs local, and a variable set in a subshell is gone when it
+  # ends. A suite that cannot be failed from inside a subshell reports "all
+  # passed" over real failures, which is worse than having no suite: this was
+  # live for exactly one commit and caught by a deliberately broken case.
+  : > "$FAILED_FLAG"
+  return 0
 }
 no() { ! "$@"; }
 
@@ -100,8 +110,26 @@ can_ask() { return 1; }
 : > "$APT_SOURCES_DIR/deadsnakes-ubuntu-ppa-noble.sources"
 retire_legacy >/dev/null 2>&1
 check "--yes never removes a third-party apt source"  test -e "$APT_SOURCES_DIR/deadsnakes-ubuntu-ppa-noble.sources"
+
+# --no-sudo is a promise about the whole run, not about phase one. This is the
+# third place the script uses sudo and it lives in phase *two*, so the flag
+# used to leave it uncovered: "do not touch my system" could still be followed
+# by a prompt to delete an apt source.
 can_ask() { return 0; }
-retire_legacy 2>&1 | grep -q 'python3.12' && { echo "  FAIL never advise removing python3.12"; FAILED=1; } || echo "  ok   never advises removing python3.12 (it is the system python on 24.04)"
+confirm() { return 0; }          # would say yes, if it were ever asked
+: > "$APT_SOURCES_DIR/deadsnakes-ubuntu-ppa-noble.sources"
+: > "$SUDO_LOG"
+ALLOW_SUDO=0
+retire_legacy >/dev/null 2>&1
+check "--no-sudo leaves the apt source alone"        test -e "$APT_SOURCES_DIR/deadsnakes-ubuntu-ppa-noble.sources"
+check "...without invoking sudo even once"           test ! -s "$SUDO_LOG"
+ALLOW_SUDO=1
+can_ask() { return 0; }
+if grep -q 'python3.12' <<<"$(retire_legacy 2>&1)"; then
+  echo "  FAIL never advise removing python3.12"; FAILED=1; : > "$FAILED_FLAG"
+else
+  echo "  ok   never advises removing python3.12 (it is the system python on 24.04)"
+fi
 
 echo "ensure_uv: the user's choice"
 export HOME="$T/uvhome"; mkdir -p "$HOME"
@@ -244,5 +272,151 @@ check "...and uv is not even downloaded to find that out" test "$UV_FETCHED" -eq
 ensure_uv() { UV="$FAKEUV"; }
 PATH="$SAVED_PATH"; unset PYTHONPATH; unset -f pipx
 
+
+# The one principle, asserted: a phase that cannot do its work says so and
+# lets the next one run. Every case below is a way the old script ended the
+# run early instead.
+
+echo "apt_refresh: a broken third-party repository is not this project's fault"
+# The real report: one dead NodeSource repo for an end-of-life Node, on a
+# machine whose Ubuntu archives were perfectly fine. apt-get update exits 100,
+# and under set -e that used to kill bootstrap before it installed anything at
+# all -- including the two phases that never touch apt.
+(
+  # shellcheck disable=SC2329  # called by apt_refresh, which shellcheck cannot see
+  sudo() {
+    printf "E: The repository 'https://deb.nodesource.com/node_18.x jammy Release' no longer has a Release file.\n" >&2
+    return 100
+  }
+  APT_UPDATED=0; rc=0
+  apt_refresh >"$T/refresh.out" 2>"$T/refresh.err" || rc=$?
+  check "a failing 'apt-get update' is NOT fatal"         test "$rc" -eq 0
+  check "...it names the repository that actually failed" grep -q nodesource "$T/refresh.err"
+  check "...and says the failure is not this project's"   grep -q "none of them is this project" "$T/refresh.err"
+  check "...and does not re-run update after a failure"   test "$APT_UPDATED" -eq 1
+  # The assertion above is on a return code, and this harness runs with set +e
+  # -- so it would still pass against a version that aborts the script. The
+  # production condition is set -e, which is what actually killed bootstrap on
+  # the machine that reported this, so it is asserted directly: run the real
+  # thing under set -e and see whether the next line is ever reached.
+  rm -f "$T/alive.txt"
+  # Its own bash, not a subshell. Two traps are in the way of doing this the
+  # obvious way, and an earlier version of this assertion fell into both:
+  #
+  #   `( set -e; ... ) || true` does not test set -e at all. A subshell that is
+  #   an operand of || runs with errexit suppressed *inside* it, so the inner
+  #   `set -e` changes nothing and the assertion passes against the very code
+  #   it is meant to catch.
+  #
+  #   APT_UPDATED must start at 0, or the call short-circuits on "already
+  #   refreshed" and never reaches the command that fails.
+  #   `. "$1"` inherits the caller's positional parameters, so bootstrap's own
+  #   option parser sees the path it was handed and dies on "unknown option".
+  #   `set --` clears them first.
+  bash -c '
+    set -euo pipefail
+    src="$1"; out="$2"; set --
+    . "$src"
+    sudo() { printf "E: dead repo\n" >&2; return 100; }
+    APT_UPDATED=0
+    apt_refresh >/dev/null 2>&1
+    echo alive > "$out"
+  ' _ "$HERE/../bootstrap.sh" "$T/alive.txt" >/dev/null 2>&1 || true
+  check "...and UNDER set -e the next line still runs"    test -f "$T/alive.txt"
+)
+
+echo "apt_install_missing: reports a failure, never exits on one"
+(
+  # shellcheck disable=SC2329  # both are called by apt_install_missing
+  apt_present() { return 1; }
+  # shellcheck disable=SC2329
+  sudo() { case "${2:-}" in update) return 0 ;; *) return 100 ;; esac; }
+  rc=0
+  apt_install_missing somepkg >/dev/null 2>&1 || rc=$?
+  check "a failed apt install returns non-zero"           test "$rc" -ne 0
+  check "...and does not claim it installed anything"     test "${SYSTEM_INSTALLED:-0}" -eq 0
+)
+(
+  # shellcheck disable=SC2329
+  apt_present() { return 1; }
+  # shellcheck disable=SC2329
+  sudo() { return 0; }
+  apt_install_missing somepkg >/dev/null 2>&1
+  check "a successful install records that it happened"   test "$SYSTEM_INSTALLED" -eq 1
+)
+
+echo "--no-ui removes the tray's requirements rather than hiding them"
+# shellcheck disable=SC2329  # every one is called by missing_capabilities
+stub_caps() {
+  have_gtk_bindings()   { return 1; }
+  have_openconnect()    { return 1; }
+  have_pkexec()         { return 1; }
+  have_tray_extension() { return 1; }
+}
+(
+  stub_caps; WANT_UI=1
+  got="$(missing_capabilities | tr '\n' ' ')"
+  check "with the UI wanted, gtk is required"             grep -q gtk <<<"$got"
+  check "...and so is the GNOME tray extension"           grep -q tray-extension <<<"$got"
+  check "...and openconnect, which is never optional"     grep -q openconnect <<<"$got"
+)
+(
+  stub_caps; WANT_UI=0
+  got="$(missing_capabilities | tr '\n' ' ')"
+  check "with --no-ui, gtk is not required"               no grep -q gtk <<<"$got"
+  check "...nor the GNOME tray extension"                 no grep -q tray-extension <<<"$got"
+  check "...but openconnect still is"                     grep -q openconnect <<<"$got"
+  check "...and so is a way to reach root"                grep -q pkexec <<<"$got"
+)
+(
+  # Qt is what signs in, not what draws a tray icon, so --no-ui must not drop
+  # it: openconnect-sso's 'hidden' browser mode needs saved credentials and is
+  # not a headless path.
+  # shellcheck disable=SC2329  # called by apt_gaps
+  apt_present() { return 1; }
+  WANT_UI=0; got="$(apt_gaps | tr '\n' ' ')"
+  check "--no-ui keeps the Qt sign-in libraries"          grep -q libnss3 <<<"$got"
+  check "...and openconnect"                              grep -q openconnect <<<"$got"
+  check "...but drops the GTK bindings"                   no grep -q python3-gi <<<"$got"
+  WANT_UI=1; got="$(apt_gaps | tr '\n' ' ')"
+  check "without --no-ui the GTK bindings are back"       grep -q python3-gi <<<"$got"
+)
+
+echo "report_missing explains what each gap is for"
+(
+  stub_caps; WANT_UI=1
+  report_missing apt >/dev/null 2>"$T/report.err"
+  check "it says what the tray packages are for"          grep -q "tray applet" "$T/report.err"
+  check "...marks the tunnel itself as required"          grep -q "required" "$T/report.err"
+  check "...offers --no-ui when the tray is listed"       grep -q -- "--no-ui" "$T/report.err"
+  check "...and says the sign-in tool never needs sudo"   grep -q "never needs sudo" "$T/report.err"
+)
+(
+  stub_caps; WANT_UI=0
+  report_missing apt >/dev/null 2>"$T/report2.err"
+  check "with --no-ui it does not offer --no-ui again"    no grep -q -- "--no-ui" "$T/report2.err"
+)
+
+echo "flags: one meaning each"
+flagval() {                      # $1 variable to print, rest: the command line
+  local var="$1"; shift
+  bash -c 'src="$1"; shift; . "$src" "$@" >/dev/null 2>&1; eval printf "%s" \"\$'"$var"'\"' \
+    _ "$HERE/../bootstrap.sh" "$@"
+}
+check "the UI is on by default"                           test "$(flagval WANT_UI)" = 1
+check "--no-ui turns it off"                              test "$(flagval WANT_UI --no-ui)" = 0
+check "--cli is the same switch"                          test "$(flagval WANT_UI --cli)" = 0
+check "by default sudo may be offered"                    test "$(flagval ALLOW_SUDO)" = 1
+check "--no-sudo turns that off"                          test "$(flagval ALLOW_SUDO --no-sudo)" = 0
+check "--no-system-packages is kept as a name for it"     test "$(flagval ALLOW_SUDO --no-system-packages)" = 0
+check "--no-deps still works, as the same thing"          test "$(flagval ALLOW_SUDO --no-deps)" = 0
+check "...and is marked so the run can say so"            test "$(flagval DEPRECATED_NO_DEPS --no-deps)" = 1
+check "...while --no-sudo is not marked deprecated"       test "$(flagval DEPRECATED_NO_DEPS --no-sudo)" = 0
+check "--server still carries its value"                  test "$(flagval SERVER --server vpn.example.edu)" = vpn.example.edu
+
 echo
-if [ "$FAILED" -eq 0 ]; then echo "bootstrap-health: all passed"; else echo "bootstrap-health: FAILED"; exit 1; fi
+if [ "$FAILED" -eq 0 ] && [ ! -e "$FAILED_FLAG" ]; then
+  echo "bootstrap-health: all passed"
+else
+  echo "bootstrap-health: FAILED"; exit 1
+fi

@@ -133,15 +133,35 @@ cd ASU_VPN_SSO
 ./bootstrap.sh
 ```
 
-`bootstrap.sh` installs whatever is missing, installs the app into `~/.local`,
-and registers the launcher. It is safe to re-run: nothing already satisfied is
-reinstalled. It asks the machine what is
-missing before it reaches for `sudo` at all: on a desktop that already has
-everything, it installs nothing and asks for no password. When something *is*
-missing it runs `sudo apt-get update` first, because stale package lists cause
-packages to be silently skipped — so that is the run that asks for `sudo`.
-`--no-deps` skips the dependency half entirely — packages and the sign-in tool
-both.
+`bootstrap.sh` installs the app into `~/.local`, builds the sign-in tool there
+too, and reports anything the system itself still has to provide. It is safe to
+re-run: nothing already satisfied is reinstalled.
+
+**One principle governs all of it:** everything this script installs goes into
+your home directory; what only the system can provide is detected and reported,
+never installed unless you say yes, and a missing piece never stops the parts
+that do not need it.
+
+That last clause is the one that used to be false, in three different ways. A
+machine with no package manager was handled gracefully — report what is
+missing, carry on, still build the sign-in tool. `--no-deps` skipped the
+sign-in tool as well, although it only ever writes to `$HOME`. And a machine
+whose `apt` was merely *broken* — one retired third-party repository was
+enough, since `apt-get update` then exits 100 — died before installing
+anything at all, which is the worst outcome on the machine with the least
+wrong with it. All three are now the same path, and the run ends with a report
+saying what each phase did.
+
+Three phases run in order, and none can stop the next:
+
+| Phase | Touches | Needs | If it cannot finish |
+| --- | --- | --- | --- |
+| System packages | `/usr`, via `sudo` | a package manager, network, **and a yes** | names what is missing and what each is for, then carries on |
+| Sign-in tool | `$HOME` only | `uv`, network | says so, then carries on |
+| The app | `~/.local` | nothing | this one is a real failure |
+
+So a run always leaves something behind, and `asuvpn selftest` always exists to
+say what is still needed.
 
 **It repairs as well as installs.** A broken sign-in environment — the usual
 casualty of an OS upgrade — is detected and rebuilt, and what older versions left
@@ -155,8 +175,31 @@ and what it never touches is in
 | `--server HOST` | The endpoint for both the launcher and the `asuvpn` command (default `sslvpn.asu.edu`) |
 | `--yes` | Never prompt: if `uv` is missing, runs its official installer. It does not remove a third-party apt source — that needs a typed `y` |
 | `--reset` | Rebuild the sign-in environment from nothing, even if it works |
-| `--no-deps` | Skip the system packages, the extension and the sign-in tool; just install and register the app |
+| `--no-ui` (`--cli`) | Command line only: no tray applet, no desktop launcher, and the tray's packages stop being required at all |
+| `--no-sudo` | Use `sudo` zero times: report what is missing instead of offering to install it. `--no-system-packages` is kept as a name for this, and `--no-deps` still works (it now means exactly this and nothing else) |
 | `--link` | Run from the checkout instead of copying into `~/.local` |
+
+**`--no-sudo` is a promise about the whole run, not about one phase.** There
+are exactly three places `bootstrap.sh` uses `sudo` — `apt-get update`,
+`apt-get install`, and removing a stale deadsnakes apt source an earlier
+version added — and the flag covers all three. The third lives in the sign-in
+phase rather than the package phase, so an earlier version of this flag left
+it out: "do not touch my system" could still be followed by a prompt to delete
+an apt source. A promise with an exception in it is not one.
+
+It is named for what you observe rather than for what it skips. The old name,
+`--no-deps`, was wrong twice over: "deps" could mean the system packages, the
+sign-in tool or `uv`, and it governs only the first — and the behaviour it used
+to name, *do not reach for the system*, is now simply the default.
+
+**`--no-ui` is the one flag that changes what is *required*.** The GTK
+bindings, AppIndicator and the GNOME extension exist for the tray icon and
+nothing else, so on a server there is no reason to want them. It does **not**
+drop the Qt libraries: signing in *is* a browser window, and
+`openconnect-sso`'s `--browser-display-mode hidden` renders offscreen rather
+than skipping Qt — and works only with credentials already saved — so those
+are needed to connect at all. What is left after `--no-ui` is `openconnect`
+itself and a way to reach root.
 
 **There is no credential step.** Signing in happens in your browser, on ASU's
 own page with Duo, and nothing is stored in your keyring. This was documented
@@ -482,10 +525,12 @@ use, so it also catches the case where `install.sh` was re-run with a new
 
 Installing has two halves with very different reach. **The system half** —
 packages and a GNOME extension — is the only part that touches anything outside
-your home directory, it is the only part that needs `sudo`, and it is skipped
-by `--no-deps`. (The one other system-level act, removing a stale apt source an
-earlier version added, happens only if you type `y`.) **The user half** — the sign-in tool and the app itself —
-lives entirely under `$HOME` and needs no privileges at all.
+your home directory, it is the only part that needs `sudo`, and it never
+happens without a yes: it is offered, and `--no-sudo` stops even the offer. (The one other system-level act, removing a stale apt source an
+earlier version added, happens only if you type `y`.) **The user half** — the
+sign-in tool and the app itself — lives entirely under `$HOME`, needs no
+privileges at all, and now runs whatever the system half did, including
+nothing.
 
 ### How a run goes
 
@@ -817,12 +862,14 @@ refused afterwards. `sec.sh` case (e3) stages exactly that, with a payload, so
   cookie header, no longer leaks it.
 - **Never modifies system files or settings — at run time.** Installing the app
   is confined to `$HOME` and needs no root at all. `bootstrap.sh` is the sole
-  exception, and only on the dependency pass: it runs `apt` under `sudo` for
+  exception, and only after you agree: it offers to run `apt` under `sudo` for
   packages that are absent, and enables the AppIndicator GNOME extension (a
   dconf setting in your own profile). If you have no `uv` it asks whether to
   run uv's official installer or leave that to you, and does nothing unless you
   say so. It removes a third-party apt source only on a typed `y`, never on
-  `--yes`. `--no-deps` skips all of it. The full list is under
+  `--yes`. `--no-sudo` declines the offer in advance and covers the apt-source
+  removal too, and `--no-ui` removes the tray's packages from the question
+  entirely. The full list is under
   [Scope of impact](#scope-of-impact-on-your-system).
 - **Never leaves a privileged process behind.** See
   [the control pipe](#the-control-pipe).

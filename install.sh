@@ -4,11 +4,13 @@
 # Nothing is written outside $HOME and no system settings are touched.
 # Dependencies are bootstrap.sh's job.
 #
-#   ./install.sh [--server HOST] [--link] [--strict]
+#   ./install.sh [--server HOST] [--link] [--strict] [--no-ui]
 #
 #   --link   run from this checkout instead of copying into ~/.local, so edits
 #            take effect immediately. The checkout then has to stay put.
 #   --strict exit 3 if the closing self-check fails (default: report, exit 0).
+#   --no-ui  install the command line only: no desktop launcher, no icon cache.
+#            (--cli is the same switch.)
 set -euo pipefail
 
 # Everything below installs into $HOME. Under sudo that is /root, so the whole
@@ -44,6 +46,11 @@ SERVER="sslvpn.asu.edu"
 LINK_MODE=0
 STRICT=0
 REMOVE_STALE_COPY=0
+# The desktop launcher is for the tray applet. On a machine with no desktop
+# there is nothing to launch it from, so --no-ui leaves it out rather than
+# writing a menu entry for a program that cannot start. Everything else --
+# the programs, the CLI, the settings file, the self-check -- is identical.
+WANT_UI=1
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -51,6 +58,7 @@ while [ $# -gt 0 ]; do
     --server=*) SERVER="${1#*=}"; shift ;;
     --link) LINK_MODE=1; shift ;;
     --strict) STRICT=1; shift ;;
+    --no-ui|--cli) WANT_UI=0; shift ;;
     -h|--help) awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 1 ;;
   esac
@@ -191,6 +199,7 @@ chmod 0700 "$CACHE_DIR"
 
 # StartupNotify is off deliberately: this app has no window, so GNOME would sit
 # on a launch spinner until it timed out.
+if [ "$WANT_UI" -eq 1 ]; then
 cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
 Type=Application
@@ -215,6 +224,7 @@ Name=Reconnect
 Exec="$TRAY" --server $SERVER reconnect
 EOF
 chmod 0644 "$DESKTOP_FILE"
+fi
 
 # Safe now: everything that could fail has succeeded.
 if [ "$REMOVE_STALE_COPY" -eq 1 ] && [ -d "$APP_DIR" ]; then
@@ -238,15 +248,28 @@ if [ -f "$AUTOSTART_FILE" ]; then
   echo "  autostart entry repointed at $TRAY"
 fi
 
-command -v update-desktop-database >/dev/null && update-desktop-database "$APPS_DIR" || true
-command -v gtk-update-icon-cache >/dev/null &&
-  gtk-update-icon-cache -f -t "$DATA_HOME/icons/hicolor" 2>/dev/null || true
+if [ "$WANT_UI" -eq 1 ]; then
+  command -v update-desktop-database >/dev/null && update-desktop-database "$APPS_DIR" || true
+  command -v gtk-update-icon-cache >/dev/null &&
+    gtk-update-icon-cache -f -t "$DATA_HOME/icons/hicolor" 2>/dev/null || true
+fi
 
 echo "Installed:"
 # No mode claim here: the go-w above is allowed to fail on a read-only
 # checkout, and the self-check below is what actually verifies writability.
 echo "  program   $INSTALL_DIR"
-echo "  launcher  $DESKTOP_FILE"
+if [ "$WANT_UI" -eq 1 ]; then
+  echo "  launcher  $DESKTOP_FILE"
+elif [ -e "$DESKTOP_FILE" ]; then
+  # Not written this run, but an earlier install left one. Saying "not
+  # installed" would be false, and deleting someone's launcher because this
+  # run happened to pass --no-ui would be worse: it is one file, in their own
+  # home directory, and removing it is their call.
+  echo "  launcher  not written (--no-ui); one from an earlier install is still"
+  echo "            there: $DESKTOP_FILE"
+else
+  echo "  launcher  not installed (--no-ui); the asuvpn command is all of it"
+fi
 echo "  icon      $ICON_DIR/asuvpn.svg"
 echo "  command   $BIN_DIR/asuvpn"
 echo "  settings  $CONFIG_FILE  (0600, server = $SERVER)"

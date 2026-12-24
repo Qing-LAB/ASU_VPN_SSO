@@ -258,6 +258,109 @@ was merely *used* (`pipx`, `python3.12`) is left, because it may be the system's
 "do not ask me about what you are adding", and a PPA that may be serving other
 Pythons is not this script's to take away on a blanket yes.
 
+### One principle, after three that disagreed
+
+Everything `bootstrap.sh` installs goes into `$HOME`. What only the system can
+provide is detected and reported, never installed without a yes, and a missing
+piece never stops the parts that do not need it.
+
+The last clause was false three different ways, and the three were ranked
+exactly backwards by how much was wrong with the machine:
+
+| the machine | what it got | should have got |
+| --- | --- | --- |
+| no package manager at all | report what is missing, carry on, **still build the sign-in tool** | this, and it was the only branch that said so out loud |
+| `--no-deps` | app installed, **sign-in tool skipped** — so it could never connect | the sign-in tool, which only ever writes to `$HOME` |
+| `apt` present but broken | **nothing at all**, exit 100 | the same as the first row |
+
+The third row is the one that was reported: one retired NodeSource repository
+on a machine whose Ubuntu archives were fine. `apt-get update` exits 100 when
+any configured repository has no Release file, that ran under `set -e`, and
+the EXIT trap turned the abort into "the dependency phase failed" — then
+advised `--no-deps`, the one route guaranteed to produce an install that
+cannot sign in. The advice was not merely unhelpful; it was the second row.
+
+So the script is now three phases that run in order of what they *need*, not
+of what matters, and none of them can end the run:
+
+| phase | touches | needs | on failure |
+| --- | --- | --- | --- |
+| system packages | `/usr`, `sudo` | a package manager, network, a yes | names each gap and what it is for, carries on |
+| sign-in tool | `$HOME` | `uv`, network | says so, carries on |
+| the app | `~/.local` | nothing | the only real failure, and the only non-zero exit |
+
+A partial `apt-get update` still refreshes every working repository, so the
+lists the script then reads are current for the archives that matter — which
+is why continuing is correct rather than merely kind. Whether a package can
+actually be installed is a question `apt-get install` answers for itself, and
+answers precisely: standing rule two, that a check is of the effect and not of
+an exit status.
+
+### `--no-sudo`, and why it is named for the verb
+
+There are three places `bootstrap.sh` uses `sudo`: `apt-get update`,
+`apt-get install`, and removing a stale deadsnakes apt source an earlier
+version added. The flag that was meant to mean "leave my system alone"
+governed the first two, because they are phase one; the third lives in phase
+two, inside `retire_legacy`, and was reachable with the flag set. A promise
+with an exception in it is not one, so it now covers all three, and the
+property is exactly checkable: **a `--no-sudo` run invokes `sudo` zero times**,
+which is what the test asserts, against the stub the harness already had.
+
+The old name was `--no-deps`, and it was wrong in two independent ways.
+"Dependencies" could mean the system packages, the sign-in tool or `uv`, and
+it governs only the first — the sign-in tool is built either way now, because
+it only ever writes to `$HOME`. And the behaviour the name described, *do not
+reach for the system*, became the default, so the flag's remaining job is the
+narrower *do not even ask*. It is still accepted, and says so once rather than
+aliasing silently: a silent alias for a name that was wrong twice keeps the
+confusion alive instead of ending it.
+
+### What `--no-ui` drops, and what it must not
+
+The tray applet is the only thing that needs the GTK bindings, AppIndicator
+and the GNOME extension, so `--no-ui` stops *requiring* them rather than
+installing them quietly — which is the honest answer on a server with no
+desktop to put an icon in. It also skips the desktop launcher, so no menu
+entry is written for a program that could not start.
+
+It deliberately does **not** drop the Qt libraries, and the old package split
+made that impossible to express: `APT_RUNTIME` held the GTK bindings and
+`openconnect` together, so there was no way to ask for one without the other.
+The lists are now `APT_CORE` (the tunnel), `APT_SIGNIN` (Qt) and `APT_UI`
+(the tray), and only the last is optional. Signing in *is* a browser window:
+`--browser-display-mode hidden` renders offscreen rather than skipping Qt, and
+openconnect-sso says it works only with credentials already saved, so it is
+not a headless path and those libraries are needed to connect at all.
+
+### Mutations run against this
+
+| break it like this | what should fail |
+| --- | --- |
+| restore the old one-line `apt_refresh` | a failing `apt-get update` is not fatal — **under `set -e`**, in its own process |
+| drop the `WANT_UI` test in `missing_capabilities` | `--no-ui` stops requiring the GTK bindings |
+| drop `APT_SIGNIN` from `apt_gaps` | `--no-ui` keeps the Qt sign-in libraries |
+| set `SYSTEM_INSTALLED=1` on a failed `apt install` | a failure does not claim it installed anything |
+| rewire `--no-sudo` to `WANT_UI` | each flag means one thing |
+| drop the `ALLOW_SUDO` test in `retire_legacy` | `--no-sudo` leaves the apt source alone, and runs `sudo` zero times |
+| stop marking `--no-deps` deprecated | the run says the old name has moved |
+| stop naming `--no-ui` in the report | the report offers it when the tray is listed |
+
+Two of those assertions were wrong when first written, and both were the same
+mistake — a test that can only pass. `( set -e; … ) || true` runs the subshell
+with errexit suppressed *inside* it, because the subshell is an operand of
+`||`, so the inner `set -e` proves nothing; and the second call to
+`apt_refresh` short-circuits on "already refreshed" unless `APT_UPDATED` is
+put back to 0, so it never reaches the command that fails. The assertion now
+runs in its own `bash -c`, with the positional parameters cleared — `.` with
+arguments inherited makes bootstrap's own option parser die on the path it was
+handed.
+
+The harness had the same disease at a larger scale: cases that need local
+function stubs run inside `( … )`, and `FAILED=1` set in a subshell is gone
+when it ends, so the suite printed "all passed" over real failures. `check`
+now also touches a file, and the summary looks for it.
+
 ## The state machine
 
 Eight states, one table, one dispatcher. Everything that can happen — a user
