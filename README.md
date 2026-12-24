@@ -1932,7 +1932,7 @@ teardown, and logged precisely so a declined action never reads as a hang.
 | [`SECURITY.md`](https://github.com/Qing-LAB/ASU_VPN_SSO/blob/main/SECURITY.md) | How to report a vulnerability privately, what is in scope, and what belongs upstream. |
 | [`pyproject.toml`](https://github.com/Qing-LAB/ASU_VPN_SSO/blob/main/pyproject.toml) + [`asuvpn_dist/`](https://github.com/Qing-LAB/ASU_VPN_SSO/blob/main/asuvpn_dist/install.py) | The PyPI delivery channel: a wheel carrying these same files, plus `asuvpn-bootstrap` and `asuvpn-install`, which run the bundled `bootstrap.sh` and `install.sh`. No second installer. |
 | [`.github/workflows/`](https://github.com/Qing-LAB/ASU_VPN_SSO/tree/main/.github/workflows) | CI: the self-test and analysers on every push to `main` and every PR; the scenario sandbox on main; PyPI publishing on a `v*` tag, gated on a `verify` job because a tag push runs neither of the other two. |
-| [`LICENSE`](https://github.com/Qing-LAB/ASU_VPN_SSO/blob/main/LICENSE) | MIT. |
+| [`LICENSE`](https://github.com/Qing-LAB/ASU_VPN_SSO/blob/main/LICENSE) | MITNC-1.1, "MIT + No Capture". Source-available, not OSI. |
 
 ### Checking it
 
@@ -2137,4 +2137,21 @@ paragraph, is current.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/Qing-LAB/ASU_VPN_SSO/blob/main/LICENSE).
+MITNC-1.1 — "MIT + No Capture". The `NC` is **No Capture**, not non-commercial:
+commercial use, forks and resale are free for everyone, with one exception. Section 2
+withholds the grant from a lab that trains a general-purpose model on public work and
+then either restricts public research while keeping its own models unrestricted, or
+gates frontier capability to an invitation-only group. The test is about conduct, not
+identity — it names no company, and rights resume 30 days after the conduct stops.
+
+Section 2(d) is the clause most people want to know about: you may put this code
+through any third-party AI service for your own purposes, and that service gets no
+right to retain or train on it whatever its terms of service say.
+
+This is a source-available licence, not OSI open source, so GitHub shows it as
+"Other" rather than detecting a known licence. See
+[LICENSE](https://github.com/Qing-LAB/ASU_VPN_SSO/blob/main/LICENSE) for the terms
+that govern — this paragraph is a summary and the text wins.
+
+Releases up to and including 0.16.0 went out under MIT and remain under MIT. The
+change binds 0.17.0 onward.

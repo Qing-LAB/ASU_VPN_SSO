@@ -18,7 +18,13 @@ readme = "README.md"
 # An SPDX expression plus the file (PEP 639). The older `{ file = "LICENSE" }`
 # form pasted the entire licence text into the metadata's one-line licence
 # field, which is what PyPI then showed. Needs hatchling 1.27 or newer.
-license = "MIT"
+#
+# MITNC-1.1 has no SPDX short identifier -- it is source-available, not an OSI
+# licence -- so it is spelled with the `LicenseRef-` prefix PEP 639 reserves for
+# exactly this case. A bare `MITNC-1.1` here fails SPDX validation and the build
+# stops. The licence itself requires its whole text to travel with every copy,
+# which `license-files` is what delivers.
+license = "LicenseRef-MITNC-1.1"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [{ name = "Quan Qing" }]
